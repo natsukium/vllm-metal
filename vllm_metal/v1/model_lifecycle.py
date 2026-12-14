@@ -487,6 +487,7 @@ class ModelLifecycle:
                 token=hub.token,
                 cache_dir=hub.cache_dir,
                 revision=revision,
+                trust_remote_code=model_config.trust_remote_code,
             )
             if expert_cache_bytes:
                 model_dir = self._resolved_model_path
@@ -561,6 +562,7 @@ class ModelLifecycle:
         revision: str | None = None,
         token: str | bool | None = None,
         cache_dir: str | None = None,
+        trust_remote_code: bool = False,
     ) -> Any:
         model_path = resolve_mlx_lm_model_path(
             model_name, revision=revision, token=token, cache_dir=cache_dir
@@ -571,7 +573,9 @@ class ModelLifecycle:
         # snapshot that is missing a file the loader never asked for.
         self._resolved_model_path = model_path
         with _mlx_lm_compatible_model_path(model_path) as compatible_model_name:
-            model, _ = mlx_lm_load_model(compatible_model_name, lazy=lazy)
+            model, _ = mlx_lm_load_model(
+                compatible_model_name, lazy=lazy, trust_remote_code=trust_remote_code
+            )
         return model
 
     def _install_generation_model(

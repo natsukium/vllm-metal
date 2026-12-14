@@ -312,10 +312,16 @@ class TestModelLifecycle:
                 download.assert_called_once_with(
                     "resolved/model", revision=revision, **hub
                 )
-            selected_loader = loader if backend in {"vlm", "lfm3"} else weights_loader
-            selected_loader.assert_called_once_with(
-                Path("cached-model"), lazy=backend == "offload"
-            )
+            if backend in {"vlm", "lfm3"}:
+                loader.assert_called_once_with(
+                    Path("cached-model"), lazy=backend == "offload"
+                )
+            else:
+                weights_loader.assert_called_once_with(
+                    Path("cached-model"),
+                    lazy=backend == "offload",
+                    trust_remote_code=False,
+                )
         if backend == "offload":
             find_stacks.assert_called_once_with(model, Path("cached-model"))
             install_experts.assert_called_once_with(
@@ -480,6 +486,7 @@ class TestModelLifecycle:
             *,
             lazy: bool,
             revision: str | None = None,
+            trust_remote_code: bool = False,
         ) -> tuple[object, object]:
             captured["lazy"] = lazy
             return object(), object()
@@ -499,6 +506,41 @@ class TestModelLifecycle:
         assert captured["lazy"] is True
         lifecycle._load_mlx_lm_text_model("stub", lazy=False)
         assert captured["lazy"] is False
+
+    @pytest.mark.parametrize("trust_remote_code", [False, True])
+    def test_text_model_load_forwards_trust_remote_code(
+        self, monkeypatch: pytest.MonkeyPatch, trust_remote_code: bool
+    ) -> None:
+        """A checkpoint whose config names a ``model_file`` loads only when
+        --trust-remote-code reaches mlx_lm's loader."""
+        model = SimpleNamespace(parameters=Mock(return_value={}))
+        weights_loader = Mock(return_value=(model, {}))
+        monkeypatch.setattr(
+            model_lifecycle.AWQQuantLoader, "for_model", Mock(return_value=None)
+        )
+        monkeypatch.setattr(model_lifecycle, "mlx_lm_load_model", weights_loader)
+        monkeypatch.setattr(
+            model_lifecycle, "resolve_mlx_lm_model_path", lambda name, **_: Path(name)
+        )
+        monkeypatch.setattr(
+            model_lifecycle, "get_model_download_path", lambda name, **_: name
+        )
+        lifecycle, runner = _make_lifecycle(
+            model_config=_runner_model_config(
+                model="org/model", trust_remote_code=trust_remote_code
+            )
+        )
+        request = GenerationLoadRequest.from_runner(runner, _mode_adapter("native"))
+
+        lifecycle._load_generation_model(
+            request.model_name,
+            request.is_vlm,
+            model_config=request.model_config,
+            target_dtype=request.target_dtype,
+            lazy_weights=request.lazy_weights,
+        )
+
+        assert weights_loader.call_args.kwargs["trust_remote_code"] is trust_remote_code
 
     def test_load_uses_adapter_override_for_qwen35_fp8_conditional_generation(
         self,
@@ -696,6 +738,7 @@ class TestModelLifecycle:
             _model_name: str,
             *,
             lazy: bool,
+            trust_remote_code: bool = False,
         ) -> tuple[object, object]:
             return text_model, {}
 
