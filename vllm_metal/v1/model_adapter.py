@@ -1283,7 +1283,8 @@ validate_paged_attention_support` only when ``kv_heads_per_layer`` has
         without a ``sliding_window``, or without either source, return
         ``None``, keeping window enforcement disabled everywhere.
         """
-        sliding_window = args.get("sliding_window")
+        # PLaMo 3 names the window ``window_size``.
+        sliding_window = args.get("sliding_window") or args.get("window_size")
         if not sliding_window:
             return None
 

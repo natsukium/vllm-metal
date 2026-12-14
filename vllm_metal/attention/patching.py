@@ -28,7 +28,13 @@ def find_layers(model: Any) -> list[Any]:
     # Try root.model.layers (Qwen3 Model wrapper)
     layers_container = getattr(root, "model", root)
     if hasattr(layers_container, "layers"):
-        return layers_container.layers
+        layers = layers_container.layers
+        # PLaMo 3 nests the layer list one module deeper (model.layers.layers).
+        if not isinstance(layers, list) and isinstance(
+            getattr(layers, "layers", None), list
+        ):
+            layers = layers.layers
+        return layers
     elif hasattr(root, "layers"):
         return root.layers
     else:

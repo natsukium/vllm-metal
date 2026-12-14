@@ -78,9 +78,9 @@ def _has_packed_qkv_sdpa_contract(module: nn.Module) -> bool:
     return (
         hasattr(module, "qkv_proj")
         and hasattr(module, "o_proj")
-        and hasattr(module, "n_heads")
-        and hasattr(module, "n_kv_heads")
-        and hasattr(module, "head_dim")
+        and (hasattr(module, "n_heads") or hasattr(module, "q_num_heads"))
+        and (hasattr(module, "n_kv_heads") or hasattr(module, "k_num_heads"))
+        and (hasattr(module, "head_dim") or hasattr(module, "qk_dim"))
         and hasattr(module, "scale")
         and has_rotary
     )
@@ -352,8 +352,9 @@ def prepare_sdpa_qkv(
             "read_existing_kv requires split Q/K/V projections so Q can be "
             "prepared without projecting new K/V tensors."
         )
-    # head_dim has two architectural sources in our supported models:
+    # head_dim has three architectural sources in our supported models:
     #   - self.head_dim instance attr (gemma*, llama, mistral, qwen3_5+, phi3)
+    #   - self.qk_dim instance attr (plamo3)
     #   - k_proj output features (qwen3, qwen3_moe never set self.head_dim) —
     #     read via out_features when the projection exposes it (quantized
     #     wrappers with no dense .weight), else from the dense weight rows.
@@ -362,13 +363,15 @@ def prepare_sdpa_qkv(
     # corrupt downstream kernel shapes.
     if hasattr(inner, "head_dim"):
         head_dim = inner.head_dim
+    elif hasattr(inner, "qk_dim"):
+        head_dim = inner.qk_dim
     elif hasattr(inner, "k_proj"):
         head_dim = _projection_out_features(inner.k_proj) // n_kv_heads
     else:
         raise AttributeError(
             f"Cannot determine head_dim for "
             f"{type(inner).__module__}.{type(inner).__name__}: "
-            "neither 'head_dim' nor 'k_proj' attribute present"
+            "none of 'head_dim', 'qk_dim' or 'k_proj' attributes present"
         )
 
     if packed_qkvg:
@@ -384,7 +387,9 @@ def prepare_sdpa_qkv(
         keys = keys.reshape(B, L, n_kv_heads, head_dim)
         values = values.reshape(B, L, n_kv_heads, head_dim)
     elif packed_qkv:
-        qkv = inner.qkv_proj(x)
+        # A bf16 checkpoint quantized with fp16 scales (PLaMo 3 MLX) returns
+        # fp32 here; cast back as PFN's own MLX modeling code does.
+        qkv = inner.qkv_proj(x).astype(x.dtype)
         q_width = n_heads * head_dim
         kv_width = n_kv_heads * head_dim
         queries, keys, values = mx.split(qkv, [q_width, q_width + kv_width], axis=-1)
@@ -698,14 +703,17 @@ def sdpa_forward(
     #   Qwen3.5 (Qwen3Next):      num_attention_heads, num_key_value_heads
     #   StableLM:                 num_heads, num_key_value_heads
     #   DeepseekAttention:        num_attention_heads, num_kv_heads
+    #   PLaMo 3:                  q_num_heads, k_num_heads
     n_heads = (
         getattr(inner, "n_heads", None)
         or getattr(inner, "num_attention_heads", None)
+        or getattr(inner, "q_num_heads", None)
         or inner.num_heads
     )
     n_kv_heads = (
         getattr(inner, "n_kv_heads", None)
         or getattr(inner, "num_kv_heads", None)
+        or getattr(inner, "k_num_heads", None)
         or inner.num_key_value_heads
     )
 
@@ -1194,7 +1202,7 @@ def sdpa_forward(
         else:
             out = out * mx.sigmoid(gate)
     out = apply_g_proj_gate(inner, out, x, n_heads, actual_head_dim)
-    return _output_projection(inner)(out), kv_for_sharing
+    return _output_projection(inner)(out).astype(x.dtype), kv_for_sharing
 
 
 def apply_g_proj_gate(

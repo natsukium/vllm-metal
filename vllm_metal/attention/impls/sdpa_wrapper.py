@@ -28,7 +28,17 @@ from vllm_metal.attention.impls.sdpa import (
     _float32_sinks,
     sdpa_forward,
 )
-from vllm_metal.attention.patching import find_layers, find_num_loops, walk_and_wrap
+from vllm_metal.attention.patching import (
+    DEFAULT_ATTN_ATTR_NAMES,
+    find_layers,
+    find_num_loops,
+    walk_and_wrap,
+)
+
+# PLaMo 3 keeps its attention under ``mixer``. Hybrid families whose ``mixer``
+# is a state module (Nemotron-H) are patched by the hybrid runtime instead.
+SDPA_ATTN_ATTR_NAMES = (*DEFAULT_ATTN_ATTR_NAMES, "mixer")
+
 
 # ---------------------------------------------------------------------------
 # Wrapper nn.Module
@@ -327,4 +337,4 @@ def patch_sdpa_attention(
             ),
         )
 
-    return walk_and_wrap(model, wrap_layer)
+    return walk_and_wrap(model, wrap_layer, attr_names=SDPA_ATTN_ATTR_NAMES)
